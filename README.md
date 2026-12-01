@@ -122,3 +122,5 @@ python -m inter_integra agente-extrato                   # LaunchAgent: dia 1 à
 - **Proteções:** um envio por mês (reenvio só com `--forcar`); destinatário só da configuração local; cópia oculta para o remetente; TLS verificado (465 SSL ou 587 STARTTLS); senha SMTP no Keychain; arquivos em `~/PagamentosInter/extratos/AAAA-MM/` com permissão 600/700; cada envio registrado com SHA-256 dos anexos.
 - **Aviso de recebimento:** o e-mail pede confirmação de leitura (`Disposition-Notification-To`) e pede que a contabilidade responda confirmando. A confirmação de leitura depende do programa do destinatário e a de entrega não é honrada por Gmail/iCloud: não é garantia.
 - Se o Mac estiver dormindo às 08:17 do dia 1, o launchd executa ao acordar; se estiver desligado o dia todo, não executa (rode `extrato-mensal` manualmente).
+
+**Atalho de configuração (uma única vez):** `python -m inter_integra rotina-mensal` pergunta o e-mail da contabilidade, o seu Gmail e a senha de aplicativo (padrões: `smtp.gmail.com:587`, modo `automatico`), grava tudo (senha no Keychain) e liga o LaunchAgent do dia 1 com `launchctl`. A partir daí não há mais comandos mensais.

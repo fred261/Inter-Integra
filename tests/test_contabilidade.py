@@ -274,7 +274,7 @@ def test_comandos_novos_passam_pelo_despachador(cli_env, monkeypatch):
     assert ct.ler_config(conn)["email_contabilidade"] == "novo@exemplo.com.br"
     assert cli.main(["x", "contabilidade-email", "invalido"]) == 1
     assert cli.main(["x", "extrato-estrutura", "2026-11"]) == 0
-    assert cli.main(["x", "agente-extrato"]) == 0
+    assert cli.main(["x", "agente-extrato"]) == 0  # fora do macOS: só grava o plist
     from pathlib import Path
     import plistlib
     plist = Path.home() / "Library" / "LaunchAgents" / "br.inter-integra.extrato-mensal.plist"
@@ -311,3 +311,27 @@ def test_endereco_da_contabilidade_nao_esta_no_codigo():
     raiz = Path(__file__).resolve().parent.parent
     for arq in list(raiz.rglob("*.py")) + list(raiz.rglob("*.md")) + list(raiz.rglob("*.html")):
         assert ("valor" + "est") not in arq.read_text(encoding="utf-8", errors="ignore").lower(), arq
+
+
+def test_rotina_mensal_configura_tudo_e_liga_o_agente(cli_env, monkeypatch):
+    s, conn, _ = cli_env
+    respostas = iter(["contador@exemplo.com.br", "dono@gmail.com", "", "", "", ""])  # Enter = usa o padrão
+    monkeypatch.setattr("builtins.input", lambda _: next(respostas))
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: "abcd efgh ijkl mnop")
+    chamadas = []
+
+    class R:
+        def __init__(self, rc=0):
+            self.returncode, self.stderr = rc, ""
+
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: chamadas.append(cmd) or R())
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    with conn:
+        conn.execute("DELETE FROM config WHERE chave != 'teto_centavos'")  # começa sem configuração
+    assert cli.main(["x", "rotina-mensal"]) == 0
+    cfg = ct.ler_config(conn)
+    assert cfg["smtp_host"] == "smtp.gmail.com" and cfg["smtp_porta"] == "587" and cfg["modo_extrato"] == "automatico"
+    assert cfg["smtp_usuario"] == "dono@gmail.com" == cfg["email_remetente"]
+    assert keyring.get_password(ct.SERVICO_SMTP, "dono@gmail.com") == "abcdefghijklmnop"  # sem espaços
+    assert [c[:2] for c in chamadas] == [["launchctl", "bootout"], ["launchctl", "bootstrap"]]

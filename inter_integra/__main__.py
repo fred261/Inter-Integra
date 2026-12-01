@@ -239,23 +239,57 @@ def cmd_contabilidade_email(s, args=()) -> int:
 
 
 def cmd_contabilidade_config(s, args=()) -> int:
-    """Pergunta os dados do e-mail de envio. A senha vai para o Keychain, nunca para arquivo."""
+    """Pergunta os dados do e-mail de envio (padrões prontos para Gmail). A senha vai para o Keychain."""
     conn = _abrir(s)
     atual = contabilidade.ler_config(conn)
-    for chave, rotulo in (("email_contabilidade", "E-mail da contabilidade"),
-                          ("email_remetente", "Seu e-mail (remetente, recebe cópia oculta)"),
-                          ("smtp_host", "Servidor SMTP (ex.: smtp.gmail.com)"),
-                          ("smtp_porta", "Porta SMTP (587 ou 465)"),
-                          ("smtp_usuario", "Usuário SMTP (geralmente seu e-mail)"),
-                          ("modo_extrato", "Modo (rascunho = só gera e avisa; automatico = envia sozinho)")):
-        padrao = atual.get(chave) or ("rascunho" if chave == "modo_extrato" else "587" if chave == "smtp_porta" else "")
+
+    def perguntar(chave: str, rotulo: str, padrao: str = "") -> str:
+        padrao = atual.get(chave) or padrao
         valor = input(f"{rotulo}{f' [{padrao}]' if padrao else ''}: ").strip() or padrao
         contabilidade.salvar_config(conn, chave, valor)
-    senha = getpass.getpass("Senha de aplicativo do e-mail (não aparece; Enter mantém a atual): ")
+        return valor
+
+    perguntar("email_contabilidade", "E-mail da contabilidade")
+    remetente = perguntar("email_remetente", "Seu e-mail (remetente; recebe cópia oculta)")
+    usuario = perguntar("smtp_usuario", "Usuário do e-mail", remetente)
+    perguntar("smtp_host", "Servidor SMTP", "smtp.gmail.com")
+    perguntar("smtp_porta", "Porta SMTP", "587")
+    perguntar("modo_extrato", "Modo (automatico = envia sozinho; rascunho = só gera e avisa)", "automatico")
+    senha = getpass.getpass("Senha de aplicativo do Gmail (não aparece ao colar; Enter mantém a atual): ")
     if senha:
-        contabilidade.salvar_senha_smtp(contabilidade.ler_config(conn)["smtp_usuario"], senha)
-    print("Configuração salva. Teste com: python -m inter_integra extrato-mensal")
+        contabilidade.salvar_senha_smtp(usuario, senha.replace(" ", ""))  # o Google mostra a senha com espaços
+    print("Configuração salva.")
     return 0
+
+
+def _instalar_agente_extrato(s) -> int:
+    destino = Path.home() / "Library" / "LaunchAgents" / "br.inter-integra.extrato-mensal.plist"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_bytes(contabilidade.plist_agente_extrato(sys.executable, str(s.home), s.ambiente))
+    if sys.platform != "darwin":
+        print(f"Agente gravado em {destino}. (Fora do macOS: carregue manualmente.)")
+        return 0
+    import subprocess
+    alvo = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", alvo, str(destino)], capture_output=True)  # se já estava ligado
+    r = subprocess.run(["launchctl", "bootstrap", alvo, str(destino)], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"Não consegui ligar o agente automaticamente: {r.stderr.strip()}\n"
+              f"Rode você: launchctl bootstrap {alvo} {destino}")
+        return 1
+    print(f"Agente ligado: roda todo dia 1 às 08:17 ({destino}). Para desligar: launchctl bootout {alvo} {destino}")
+    return 0
+
+
+def cmd_rotina_mensal(s, args=()) -> int:
+    """Tudo de uma vez: configura o e-mail e liga a rotina mensal. Rode uma única vez."""
+    if cmd_contabilidade_config(s) != 0:
+        return 1
+    rc = _instalar_agente_extrato(s)
+    print("\nPronto. A partir de agora o extrato do mês anterior (PDF + OFX) vai sozinho para a contabilidade "
+          "todo dia 1, com cópia para você.\nPara testar agora com o mês passado: "
+          "python -m inter_integra extrato-mensal --forcar")
+    return rc
 
 
 def _mes_arg(args) -> str:
@@ -309,12 +343,7 @@ def cmd_extrato_mensal(s, args=()) -> int:
 
 
 def cmd_agente_extrato(s, args=()) -> int:
-    destino = Path.home() / "Library" / "LaunchAgents" / "br.inter-integra.extrato-mensal.plist"
-    destino.parent.mkdir(parents=True, exist_ok=True)
-    destino.write_bytes(contabilidade.plist_agente_extrato(sys.executable, str(s.home), s.ambiente))
-    print(f"Agente gravado em {destino} (dia 1 às 08:17)\nPara LIGAR:\n  launchctl bootstrap gui/$(id -u) {destino}"
-          f"\nPara DESLIGAR:\n  launchctl bootout gui/$(id -u) {destino}")
-    return 0
+    return _instalar_agente_extrato(s)
 
 
 def cmd_boletos_inter(s, args) -> int:
@@ -370,10 +399,10 @@ COMANDOS = {"init": cmd_init, "credenciais": cmd_credenciais, "status": cmd_stat
             "pix-caju": cmd_pix_caju, "atualizar": cmd_atualizar, "web": cmd_web,
             "contabilidade-email": cmd_contabilidade_email, "contabilidade-config": cmd_contabilidade_config,
             "extrato-estrutura": cmd_extrato_estrutura, "extrato-mensal": cmd_extrato_mensal,
-            "agente-extrato": cmd_agente_extrato, "abrir": cmd_abrir, "versao": cmd_versao, "entrada": cmd_entrada, "agente-entrada": cmd_agente, "atalho": cmd_atalho,
+            "agente-extrato": cmd_agente_extrato, "rotina-mensal": cmd_rotina_mensal, "abrir": cmd_abrir, "versao": cmd_versao, "entrada": cmd_entrada, "agente-entrada": cmd_agente, "atalho": cmd_atalho,
             "boleto": cmd_boleto, "boleto-codigo": cmd_boleto_codigo, "boleto-diagnostico": cmd_boleto_diagnostico, "boletos-inter": cmd_boletos_inter}
 _COM_ARGS = set(COMANDOS) - {"init", "credenciais", "status", "web", "entrada", "agente-entrada", "atalho", "abrir", "versao",
-                                     "contabilidade-config", "agente-extrato"}
+                                     "contabilidade-config", "agente-extrato", "rotina-mensal"}
 
 
 def main(argv: list[str]) -> int:
