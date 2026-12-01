@@ -1,6 +1,7 @@
 """CLI: python -m inter_integra {init,credenciais,status}"""
 from __future__ import annotations
 import getpass
+import os
 import sys
 import time
 from datetime import timedelta
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from . import abrir, atalho, boleto as boleto_mod, boletos, credentials, db, entrada, pagamentos
+from . import abrir, atalho, boleto as boleto_mod, boletos, contabilidade, credentials, db, entrada, ofx, pagamentos
 from .client import InterClient, InterError, parse_data
 from .config import check_cert_permissions, ensure_entrada, ensure_home, load_settings
 
@@ -227,6 +228,95 @@ def cmd_atalho(s, args=()) -> int:
     return 0
 
 
+def cmd_contabilidade_email(s, args=()) -> int:
+    if len(args) != 1:
+        print("Uso: contabilidade-email EMAIL_DA_CONTABILIDADE")
+        return 2
+    conn = _abrir(s)
+    contabilidade.salvar_config(conn, "email_contabilidade", args[0])
+    print(f"Destinatário gravado: {args[0].strip()}\nFalta configurar o envio: python -m inter_integra contabilidade-config")
+    return 0
+
+
+def cmd_contabilidade_config(s, args=()) -> int:
+    """Pergunta os dados do e-mail de envio. A senha vai para o Keychain, nunca para arquivo."""
+    conn = _abrir(s)
+    atual = contabilidade.ler_config(conn)
+    for chave, rotulo in (("email_contabilidade", "E-mail da contabilidade"),
+                          ("email_remetente", "Seu e-mail (remetente, recebe cópia oculta)"),
+                          ("smtp_host", "Servidor SMTP (ex.: smtp.gmail.com)"),
+                          ("smtp_porta", "Porta SMTP (587 ou 465)"),
+                          ("smtp_usuario", "Usuário SMTP (geralmente seu e-mail)"),
+                          ("modo_extrato", "Modo (rascunho = só gera e avisa; automatico = envia sozinho)")):
+        padrao = atual.get(chave) or ("rascunho" if chave == "modo_extrato" else "587" if chave == "smtp_porta" else "")
+        valor = input(f"{rotulo}{f' [{padrao}]' if padrao else ''}: ").strip() or padrao
+        contabilidade.salvar_config(conn, chave, valor)
+    senha = getpass.getpass("Senha de aplicativo do e-mail (não aparece; Enter mantém a atual): ")
+    if senha:
+        contabilidade.salvar_senha_smtp(contabilidade.ler_config(conn)["smtp_usuario"], senha)
+    print("Configuração salva. Teste com: python -m inter_integra extrato-mensal")
+    return 0
+
+
+def _mes_arg(args) -> str:
+    pos = [a for a in args if not a.startswith("--")]
+    return pos[0] if pos else contabilidade.mes_anterior(date.today())
+
+
+def cmd_extrato_estrutura(s, args=()) -> int:
+    """Mostra os campos reais do extrato (sem valores) para ajustar o OFX."""
+    ini, fim = contabilidade.periodo(_mes_arg(args))
+    transacoes = _cliente(s).extrato_completo(ini, fim)
+    print(f"{len(transacoes)} transação(ões) em {ini}..{fim}\nCampos (nome: tipo):\n{ofx.estrutura(transacoes)}")
+    return 0
+
+
+def cmd_extrato_mensal(s, args=()) -> int:
+    mes, agendado, forcar = _mes_arg(args), "--agendado" in args, "--forcar" in args
+    conn = _abrir(s)
+    cfg = contabilidade.ler_config(conn)
+    if contabilidade.ja_enviado(conn, mes) and not forcar:
+        print(f"O extrato de {mes} já foi enviado. Use --forcar para reenviar.")
+        return 0
+    try:
+        arq = contabilidade.gerar_arquivos(s, _cliente(s), mes, os.environ.get("INTER_CONTA_CORRENTE", "0"))
+    except Exception:
+        if agendado:
+            entrada.avisar("Falha ao gerar o extrato mensal. Veja o log em PagamentosInter.")
+        raise
+    print(f"Arquivos de {mes}: {arq.pdf}" + (f" e {arq.ofx}" if arq.ofx else ""))
+    for a in arq.avisos:
+        print(f"AVISO: {a}")
+    if agendado:
+        if cfg.get("modo_extrato") == "automatico":
+            contabilidade.enviar(conn, cfg, arq, forcar=forcar)
+            print("Enviado à contabilidade.")
+            entrada.avisar("Extrato do mês enviado à contabilidade.")
+        else:
+            print("Modo rascunho: nada foi enviado. Revise e rode: python -m inter_integra extrato-mensal " + mes)
+            entrada.avisar("Extrato do mês gerado. Revise e envie à contabilidade.")
+        return 0
+    if not cfg.get("email_contabilidade"):
+        print("Destinatário não configurado. Rode: python -m inter_integra contabilidade-email EMAIL")
+        return 1
+    anexos = ", ".join(p.name for p in (arq.pdf, arq.ofx) if p)
+    if not _confirmar(f"Enviar {anexos}\n  para: {cfg['email_contabilidade']}\n  (cópia oculta para: {cfg.get('email_remetente', '—')})"):
+        print("Cancelado. Nada foi enviado.")
+        return 1
+    contabilidade.enviar(conn, cfg, arq, forcar=forcar)
+    print("Enviado. Peça à contabilidade para confirmar o recebimento respondendo ao e-mail.")
+    return 0
+
+
+def cmd_agente_extrato(s, args=()) -> int:
+    destino = Path.home() / "Library" / "LaunchAgents" / "br.inter-integra.extrato-mensal.plist"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_bytes(contabilidade.plist_agente_extrato(sys.executable, str(s.home), s.ambiente))
+    print(f"Agente gravado em {destino} (dia 1 às 08:17)\nPara LIGAR:\n  launchctl bootstrap gui/$(id -u) {destino}"
+          f"\nPara DESLIGAR:\n  launchctl bootout gui/$(id -u) {destino}")
+    return 0
+
+
 def cmd_boletos_inter(s, args) -> int:
     hoje = date.today()
     for i in _cliente(s).buscar_boletos(dataInicio=(hoje - timedelta(days=30)).isoformat(),
@@ -278,9 +368,12 @@ COMANDOS = {"init": cmd_init, "credenciais": cmd_credenciais, "status": cmd_stat
             "saldo": cmd_saldo, "extrato": cmd_extrato,
             "beneficiario-add": cmd_beneficiario_add, "pix-chave": cmd_pix_chave,
             "pix-caju": cmd_pix_caju, "atualizar": cmd_atualizar, "web": cmd_web,
-            "abrir": cmd_abrir, "versao": cmd_versao, "entrada": cmd_entrada, "agente-entrada": cmd_agente, "atalho": cmd_atalho,
+            "contabilidade-email": cmd_contabilidade_email, "contabilidade-config": cmd_contabilidade_config,
+            "extrato-estrutura": cmd_extrato_estrutura, "extrato-mensal": cmd_extrato_mensal,
+            "agente-extrato": cmd_agente_extrato, "abrir": cmd_abrir, "versao": cmd_versao, "entrada": cmd_entrada, "agente-entrada": cmd_agente, "atalho": cmd_atalho,
             "boleto": cmd_boleto, "boleto-codigo": cmd_boleto_codigo, "boleto-diagnostico": cmd_boleto_diagnostico, "boletos-inter": cmd_boletos_inter}
-_COM_ARGS = set(COMANDOS) - {"init", "credenciais", "status", "web", "entrada", "agente-entrada", "atalho", "abrir", "versao"}
+_COM_ARGS = set(COMANDOS) - {"init", "credenciais", "status", "web", "entrada", "agente-entrada", "atalho", "abrir", "versao",
+                                     "contabilidade-config", "agente-extrato"}
 
 
 def main(argv: list[str]) -> int:
@@ -293,7 +386,8 @@ def main(argv: list[str]) -> int:
             return COMANDOS[argv[1]](s, argv[2:])
         return COMANDOS[argv[1]](s)
     except (InterError, credentials.CredenciaisAusentes, ValueError, OSError,
-            httpx.HTTPError, pagamentos.PagamentoInvalido) as e:
+            httpx.HTTPError, pagamentos.PagamentoInvalido,
+            contabilidade.ConfigIncompleta, contabilidade.JaEnviado) as e:
         print(f"Erro: {e.__class__.__name__}: {e}" if isinstance(e, httpx.HTTPError) else f"Erro: {e}")
         if isinstance(e, httpx.HTTPError):
             print("Sem resposta do Inter. Se era um envio, NÃO repita o comando (criaria outro pagamento). Abra a interface web, vá no Histórico e reenvie pelo item, que usa o mesmo código sem duplicar.")

@@ -106,3 +106,19 @@ A tela **Copia e Cola** (antes "Caju") serve para qualquer código Pix Copia e C
 - A leitura do PDF agora procura **qualquer sequência de 44/47/48 dígitos** com separadores variados (espaço, quebra de linha, ponto, traço) e valida pelos dígitos verificadores; tenta também a extração em modo *layout*. A mensagem de erro informa o motivo do candidato recusado.
 - `python -m inter_integra boleto-diagnostico ARQUIVO.pdf` mostra por que um PDF não foi lido **sem expor dados** (dígitos viram `#`, letras viram `x`): dá para colar a saída num chamado/conversa com segurança.
 - Ao abrir a interface (`web`, `abrir` ou o atalho), as pastas `~/PagamentosInter/boletos/{entrada,processados,erros}` são criadas sozinhas, e a pasta de entrada é vigiada a cada 15 s enquanto a interface estiver aberta. A tela **Boletos** tem o botão "Ler a pasta agora".
+
+## Rotina mensal: extrato (PDF + OFX) por e-mail à contabilidade
+
+```bash
+python -m inter_integra extrato-estrutura 2026-11        # campos reais do extrato (sem valores), para validar o OFX
+python -m inter_integra contabilidade-email EMAIL        # destinatário (fica só no banco local, nunca no repositório)
+python -m inter_integra contabilidade-config             # remetente, SMTP, modo; a senha de app vai para o Keychain
+python -m inter_integra extrato-mensal [AAAA-MM]         # gera, mostra o resumo e pede ENVIAR (mês anterior por padrão)
+python -m inter_integra agente-extrato                   # LaunchAgent: dia 1 às 08:17 (mostra os comandos launchctl)
+```
+
+- **PDF:** `GET /banking/v2/extrato/exportar` (escopo `extrato.read`, máx. 90 dias). **OFX:** a API do Inter não exporta OFX; é gerado aqui (OFX 1.0.2) a partir do extrato detalhado. O mapeamento dos campos da transação é defensivo e **precisa ser validado** com uma resposta real e com o sistema da contabilidade. Se o OFX falhar, o PDF segue sozinho.
+- **Modos** (`modo_extrato`): `rascunho` (padrão) gera os arquivos e avisa por notificação, sem enviar; `automatico` envia sozinho na execução agendada.
+- **Proteções:** um envio por mês (reenvio só com `--forcar`); destinatário só da configuração local; cópia oculta para o remetente; TLS verificado (465 SSL ou 587 STARTTLS); senha SMTP no Keychain; arquivos em `~/PagamentosInter/extratos/AAAA-MM/` com permissão 600/700; cada envio registrado com SHA-256 dos anexos.
+- **Aviso de recebimento:** o e-mail pede confirmação de leitura (`Disposition-Notification-To`) e pede que a contabilidade responda confirmando. A confirmação de leitura depende do programa do destinatário e a de entrega não é honrada por Gmail/iCloud: não é garantia.
+- Se o Mac estiver dormindo às 08:17 do dia 1, o launchd executa ao acordar; se estiver desligado o dia todo, não executa (rode `extrato-mensal` manualmente).

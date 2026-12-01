@@ -87,7 +87,7 @@ class InterClient:
             pass
 
     def _chamar(self, metodo: str, caminho: str, escopos: str, params: dict | None = None,
-                json_body: dict | None = None, headers: dict | None = None):
+                json_body: dict | None = None, headers: dict | None = None, bruto: bool = False):
         for tentativa in (1, 2):
             h = {"Authorization": f"Bearer {self.token(escopos, forcar=tentativa == 2)}"}
             if self.conta:
@@ -100,6 +100,8 @@ class InterClient:
             break
         if not r.is_success:
             raise InterError(r.status_code, _resumo(r))
+        if bruto:
+            return r
         return r.json() if r.content else None  # DELETE devolve 204 sem corpo
 
     def get(self, caminho: str, params: dict | None = None, escopos: str = ESCOPOS_PADRAO):
@@ -127,6 +129,23 @@ class InterClient:
 
     def cancelar_boleto(self, codigo_transacao: str) -> None:
         self._chamar("DELETE", f"/banking/v2/pagamento/{codigo_transacao}", ESCOPO_BOLETO_WRITE)
+
+    def extrato_pdf(self, inicio: date, fim: date) -> bytes:
+        """GET /banking/v2/extrato/exportar. A documentação mostra {"pdf": "<texto>"} (base64);
+        aceita também o PDF direto, por segurança."""
+        _validar_periodo(inicio, fim)
+        r = self._chamar("GET", "/banking/v2/extrato/exportar", ESCOPOS_PADRAO, bruto=True,
+                         params={"dataInicio": inicio.isoformat(), "dataFim": fim.isoformat()})
+        if r.content.startswith(b"%PDF"):
+            return r.content
+        import base64
+        try:
+            pdf = base64.b64decode(r.json()["pdf"], validate=False)
+        except (ValueError, KeyError, TypeError):
+            raise InterError(r.status_code, "resposta do extrato em PDF em formato inesperado") from None
+        if not pdf.startswith(b"%PDF"):
+            raise InterError(r.status_code, "o extrato recebido não é um PDF válido")
+        return pdf
 
     def extrato(self, inicio: date, fim: date) -> dict:
         _validar_periodo(inicio, fim)

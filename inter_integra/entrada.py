@@ -83,6 +83,18 @@ def vigiar(s: Settings, parar: threading.Event, intervalo: float = 15.0) -> None
         parar.wait(intervalo)
 
 
+def avisar(texto_fixo: str) -> None:
+    """Notificação do macOS. Só aceite textos FIXOS escritos no código (nunca dados de arquivo/PDF/rede)."""
+    if sys.platform != "darwin":
+        return
+    try:
+        subprocess.run(["osascript", "-e", "on run argv", "-e",
+                        'display notification (item 1 of argv) with title "Inter Integra"',
+                        "-e", "end run", texto_fixo], timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def notificar(ok: int, erros: int) -> None:
     """Notificação do macOS com texto FIXO (nada vindo do PDF entra no comando)."""
     if sys.platform != "darwin" or not (ok or erros):

@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS boletos (
     atualizado_em TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS envios_extrato (
+    id INTEGER PRIMARY KEY,
+    mes TEXT NOT NULL,            -- AAAA-MM
+    destinatario TEXT NOT NULL,
+    arquivos TEXT NOT NULL,       -- nomes e SHA-256 dos anexos
+    status TEXT NOT NULL,         -- enviado | erro
+    erro TEXT,
+    enviado_em TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Só endpoint, status HTTP e resumo. Nunca tokens ou segredos.
 CREATE TABLE IF NOT EXISTS log (
     id INTEGER PRIMARY KEY,
